@@ -1,0 +1,4 @@
+anthropic==2.20.0
+fpdf2==2.9.0
+pydantic==2.14.4
+python-dotenv==1.2.4

@@ -1,0 +1,30 @@
+{
+  "company": {"name": "Demo Trading Ltd", "currency": "GBP"},
+  "purchase_orders": {
+    "4500000101": {
+      "supplier": "Northwind Paper Demo Ltd", "supplier_vat_id": "GB000000101",
+      "supplier_bank_account": "DEMO-BANK-0101", "currency": "GBP",
+      "items": {
+        "10": {"material": "PAPER-A4", "description": "A4 copier paper, box", "unit_price": "18.50", "ordered": "100", "received": "60", "invoiced": "0"},
+        "20": {"material": "TONER-BK", "description": "Black toner cartridge", "unit_price": "62.00", "ordered": "10", "received": "10", "invoiced": "0"}
+      }
+    },
+    "4500000102": {
+      "supplier": "Musterteile Demo GmbH", "supplier_vat_id": "DE000000102",
+      "supplier_bank_account": "DEMO-BANK-0102", "currency": "EUR",
+      "items": {
+        "10": {"material": "BOLT-M8", "description": "Hex bolt M8", "unit_price": "0.35", "ordered": "5000", "received": "5000", "invoiced": "0"}
+      }
+    },
+    "4500000103": {
+      "supplier": "Brightside Office Demo Ltd", "supplier_vat_id": "GB000000103",
+      "supplier_bank_account": "DEMO-BANK-0103", "currency": "GBP",
+      "items": {
+        "10": {"material": "CHAIR-ERG", "description": "Ergonomic office chair", "unit_price": "145.00", "ordered": "10", "received": "6", "invoiced": "0"}
+      }
+    }
+  },
+  "posted_invoices": [
+    {"supplier_vat_id": "GB000000101", "invoice_number": "NW-2026-0900", "document": "5105600001"}
+  ]
+}
