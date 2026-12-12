@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Results of running the program
+results/
+
+# Any invoices other than the made-up ones in demo_invoices/
+*.pdf
+!demo_invoices/*.pdf
