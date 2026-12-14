@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from sap_client import SapClient, SapError
+from storage import LocalFile, StorageError
 
 HERE = Path(__file__).parent
 SERVICE = "/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/"
@@ -57,8 +58,8 @@ class DemoOrders:
 
 class PracticeSap:
     def __init__(self, orders, file, source="demo"):
-        self.orders, self.file, self.source = orders, Path(file), source
-        self.invoices = json.loads(self.file.read_text(encoding="utf-8")) if self.file.exists() else []
+        self.orders, self.file, self.source = orders, file, source
+        self.invoices = json.loads(self.file.read_text() or "[]")
 
     def post(self, data):
         """Check a posting and keep it. Returns the new document."""
@@ -140,10 +141,7 @@ class PracticeSap:
                     if tuple(line.get(field) for field in fields) == place), Decimal(0))
 
     def save(self, invoices):
-        self.file.parent.mkdir(exist_ok=True)
-        new = self.file.with_suffix(".new")  # a crash while writing can't damage the old file
-        new.write_text(json.dumps(invoices, indent=1), encoding="utf-8")
-        os.replace(new, self.file)
+        self.file.write_text(json.dumps(invoices, indent=1))
         self.invoices = invoices
 
 
@@ -199,6 +197,8 @@ def make_server(sap, port=PORT, fail=None):
                 return self.refuse(400, str(error))
             except SapError as error:
                 return self.refuse(400, f"The order couldn't be read from the sandbox: {error}")
+            except StorageError as error:  # it may or may not be saved, so don't say no
+                return self.refuse(500, str(error))
             except (ValueError, KeyError, TypeError, AttributeError, InvalidOperation):
                 return self.refuse(400, "The request couldn't be understood")
             if failure != "lost-answer":
@@ -219,10 +219,10 @@ def main():
         key = os.environ.get("SAP_API_KEY", "").strip()
         if not key:
             raise SystemExit("Set SAP_API_KEY in .env first.")
-        orders, file = SapClient(key), HERE / "results" / "practice_sap_sandbox.json"
+        orders, file = SapClient(key), LocalFile(HERE / "results" / "practice_sap_sandbox.json")
     else:
         orders = DemoOrders(json.loads((HERE / "purchase_orders.json").read_text(encoding="utf-8")))
-        file = HERE / "results" / "practice_sap.json"
+        file = LocalFile(HERE / "results" / "practice_sap.json")
     sap = PracticeSap(orders, file, "sandbox" if options.sap else "demo")
     try:
         server = make_server(sap, fail=options.fail)

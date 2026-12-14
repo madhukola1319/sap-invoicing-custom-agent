@@ -117,9 +117,30 @@ python web.py --reset    # start again: forget practice postings and the page's 
 
 The page does the same as `email_invoices.py`, with buttons instead of questions in the
 terminal, and it starts the practice SAP by itself. Invoices emailed to the inbox appear
-within about a minute. Nothing is posted until you click **Approve and post**. It has no
-login, so it only opens on your own PC. Don't run `email_invoices.py` at the same time:
+within about a minute. Nothing is posted until you click **Approve and post**. On your
+PC it has no login, so only that PC can open it. Don't run `email_invoices.py` at the same time:
 whichever checks first gets the email.
+
+## Web page on Render
+
+Create a free web service from this repo, in the same region as your Postgres database:
+
+- Build command: `pip install -r requirements.txt`
+- Start command: `gunicorn web:app`
+
+| Environment variable | What it is |
+|---|---|
+| `ANTHROPIC_API_KEY`, `SAP_API_KEY` | As in `.env` |
+| `EMAIL_ADDRESS`, `EMAIL_APP_PASSWORD`, `EMAIL_ALLOWED_SENDERS` | As in `.env` |
+| `DATABASE_URL` | Postgres. Everything is kept in its own schema, `sap_invoices` |
+| `APP_PASSWORD` | The password for the page. Make one up, with at least 12 characters |
+| `SECRET_KEY` | A random value of at least 20 characters, which protects the login |
+| `TZ` | Optional: your time zone, such as `Europe/London` |
+
+It refuses to start if one is missing. A free service sleeps when nobody visits, so
+emails wait until you open the page and log in. Postings still go only to the practice
+SAP, which runs inside the same service. Don't run the page on your PC at the same time:
+both would read the same inbox.
 
 ## Files
 
@@ -133,6 +154,8 @@ whichever checks first gets the email.
 | [practice_sap.py](practice_sap.py) | A practice SAP on your PC |
 | [web.py](web.py) | The web page, with [templates/](templates/) and [static/](static/) |
 | [desk.py](desk.py) | Keeps the invoices on the page and what you can do with them |
+| [storage.py](storage.py) | Keeps the data in files, or in Postgres on Render |
+| [gunicorn.conf.py](gunicorn.conf.py) | Settings for the web server on Render |
 | [email_invoices.py](email_invoices.py) | Takes invoices from an email inbox |
 | [purchase_orders.json](purchase_orders.json) | Made-up orders, standing in for SAP |
 | [make_invoices.py](make_invoices.py) | Makes the PDFs in [demo_invoices/](demo_invoices/) |

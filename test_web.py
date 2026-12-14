@@ -1,33 +1,38 @@
 """Checks the approval desk and its web page without Gmail, Claude or SAP's sandbox.
 
 Run with:  python test_web.py
+           python test_web.py postgresql://...@127.0.0.1:...    also with a throwaway database
 """
 
 import copy
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from werkzeug.datastructures import Headers
+
 import desk as desk_module
 import process_invoices
 from desk import Desk, DeskWatcher
-from posting import Poster, Unknown
+from posting import Poster
 from practice_sap import SERVICE, DemoOrders, PracticeSap, make_server
 from test_email_invoices import ME, FakeInbox, mail
 from test_invoices import DATA, invoice
-from web import create_app
+from storage import DatabaseFolder, InUse, LocalFolder, StorageError
+from web import Service, create_app
 
 
 class Setup:
     """A desk with demo orders, a fake reader and a practice SAP of its own."""
 
     def __init__(self, folder, fail=None):
-        self.folder = Path(folder)
-        self.sap = PracticeSap(DemoOrders(copy.deepcopy(DATA)), self.folder / "sap.json")
+        self.folder = folder
+        self.sap = PracticeSap(DemoOrders(copy.deepcopy(DATA)), folder.file("sap.json"))
         self.server = make_server(self.sap, port=0, fail=fail)
         self.server.RequestHandlerClass.log_message = lambda *args: None
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -36,25 +41,27 @@ class Setup:
         self.open()
 
     def read(self, file, client):
-        answer = self.answers[Path(file).name]
+        assert file.read_bytes().startswith(b"%PDF")
+        answer = self.answers[Path(file.name).name]
         if isinstance(answer, Exception):
             raise answer
         return answer, 0.001
 
     def open(self):
         """Start the program, or start it again."""
-        poster = Poster(f"http://127.0.0.1:{self.server.server_port}{SERVICE}", self.folder / "log.jsonl", timeout=10)
-        self.desk = Desk(None, None, poster, self.folder / "invoices.json", self.folder / "saved")
-        self.desk.log = self.desk.messages.appendleft
+        poster = Poster(f"http://127.0.0.1:{self.server.server_port}{SERVICE}", self.folder.file("log.jsonl"), timeout=10)
+        self.desk = Desk(None, None, poster, self.folder)
+        self.desk.log = lambda text, public=None: self.desk.messages.appendleft(text)
         self.inbox = SimpleNamespace(busy=False, status="Checked", problem="", wake=threading.Event())
-        self.web = create_app(self.desk, self.inbox, "agent@example.com").test_client()
+        running = SimpleNamespace(desk=self.desk, inbox=self.inbox, address="agent@example.com", broken=False)
+        self.service = Service(lambda: running)
+        self.web = create_app(self.service, {}).test_client()
         self.base = "http://127.0.0.1:5001"
 
     def add(self, key, answer, name="invoice.pdf"):
-        file = self.desk.saved / f"{key}.pdf"
-        file.parent.mkdir(exist_ok=True)
+        file = self.desk.pdf(f"{key}.pdf")
         file.write_bytes(b"%PDF-1.4")
-        self.answers[file.name] = answer
+        self.answers[f"{key}.pdf"] = answer
         self.desk.add(key, file, name, ME, "Invoice")
         return self.status(key)
 
@@ -159,9 +166,9 @@ def check_trouble(t):
     assert t.status("y") == "posted" and len(t.sap.invoices) == 1
 
     # Stopped in the middle of posting: unclear, and looking finds it
-    records = json.loads(t.desk.file.read_text(encoding="utf-8"))
+    records = json.loads(t.desk.file.read_text())
     records["y"]["status"] = "posting"
-    t.desk.file.write_text(json.dumps(records), encoding="utf-8")
+    t.desk.file.write_text(json.dumps(records))
     t.open()
     assert t.status("y") == "unclear"
     t.click("y", "look")
@@ -210,14 +217,140 @@ def check_email(t):
     assert len(t.desk.records) == 4
 
 
+def check_login(t):
+    """On the internet: nothing without the password."""
+    env = {"RENDER": "true", "RENDER_EXTERNAL_HOSTNAME": "demo.onrender.com", "APP_PASSWORD": "four random words here",
+           "SECRET_KEY": "x" * 32, "DATABASE_URL": "x", "ANTHROPIC_API_KEY": "x", "SAP_API_KEY": "x",
+           "EMAIL_ADDRESS": "x", "EMAIL_APP_PASSWORD": "x", "EMAIL_ALLOWED_SENDERS": "x"}
+    for change in [{name: ""} for name in env if name not in ("RENDER", "RENDER_EXTERNAL_HOSTNAME")] + [
+            {"APP_PASSWORD": "short"}, {"SECRET_KEY": "short"}]:
+        try:
+            create_app(t.service, {**env, **change})
+            raise AssertionError(f"started with {change}")
+        except RuntimeError as error:
+            assert "four random" not in str(error)
+
+    t.add("a", invoice())
+    started = []
+    service = Service(lambda: started.append(1) or t.service.get())
+    at = {"base_url": "https://demo.onrender.com"}
+    web = create_app(service, env).test_client()
+    token = lambda page: re.search(r'name="token" value="([^"]+)"', page.get_data(as_text=True))[1]
+    version = t.desk.records["a"]["version"]
+
+    # Logged out: no invoices, no PDFs, no actions, and nothing even starts
+    assert web.get("/", **at).location == "/login"
+    form = {"token": token(web.get("/login", **at)), "version": version}
+    assert web.get("/list", **at).status_code == web.get("/pdf/a", **at).status_code == 401
+    for path in ("/invoice/a/approve", "/invoice/a/reject", "/check-inbox"):
+        assert web.post(path, data=form, **at).status_code == 401
+    wrong = web.post("/login", data={**form, "password": "four random words"}, **at)
+    assert "right" in wrong.get_data(as_text=True) and web.get("/list", **at).status_code == 401
+    assert web.post("/login", data={"password": env["APP_PASSWORD"]}, **at).status_code == 403  # no token
+    assert started == [] and t.sap.invoices == []
+
+    # Logged in
+    answer = web.post("/login", data={**form, "password": env["APP_PASSWORD"]}, **at)
+    cookie = answer.headers["Set-Cookie"]
+    assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Lax" in cookie
+    page = web.get("/", **at)
+    assert "Approve and post" in page.get_data(as_text=True) and "Log out" in page.get_data(as_text=True)
+    assert web.get("/", base_url="https://evil.example").status_code == 403
+    assert started == [1]
+
+    # The login survives a restart, but not a new password
+    cookie = cookie.split(";")[0]
+    visit = lambda changes: create_app(service, {**env, **changes}).test_client(use_cookies=False).get(
+        "/list", headers=Headers({"Cookie": cookie}), **at).status_code
+    assert visit({}) == 200
+    assert visit({"APP_PASSWORD": "another long password"}) == 401
+    assert visit({"SECRET_KEY": "y" * 32}) == 401
+
+    web.post("/invoice/a/approve", data={"token": token(page), "version": version}, **at)
+    assert t.status("a") == "posted" and len(t.sap.invoices) == 1
+    web.post("/logout", data={"token": token(page)}, **at)
+    assert web.get("/list", **at).status_code == 401
+
+
+def check_database(url):
+    """Only for a throwaway database: it deletes the invoice agent's data in it."""
+    first = DatabaseFolder(url)
+    try:
+        DatabaseFolder(url)
+        raise AssertionError("two copies could use the data")
+    except InUse:
+        pass
+    file = first.file("log.jsonl")
+    file.append_text("one\n")
+    file.append_text("twö\n")
+    assert file.read_text() == "one\ntwö\n"
+    first.close()
+    second = DatabaseFolder(url)  # closing gives the lock back
+    assert second.file("log.jsonl").read_text() == "one\ntwö\n" and second.file("nope").read_bytes() is None
+    second.file("log.jsonl").delete()
+    assert second.file("log.jsonl").read_text() is None
+
+    # The connection is lost while an invoice is being posted
+    t = Setup(second)
+    assert t.add("a", invoice()) == "waiting"
+    post = t.desk.poster.post
+
+    def post_then_lose(posting):
+        document = post(posting)
+        second.connection.close()
+        return document
+    t.desk.poster.post = post_then_lose
+    answer = t.click("a", "approve")
+    assert answer.status_code == 503 and second.broken
+    assert url not in answer.get_data(as_text=True)
+    try:
+        second.file("x").write_text("x")
+        raise AssertionError("it was used without the lock")
+    except StorageError:
+        pass
+    t.close()
+
+    # Starting again: it's unclear, and looking finds the one document
+    t = Setup(DatabaseFolder(url))
+    assert t.status("a") == "unclear" and len(t.sap.invoices) == 1
+    t.click("a", "look")
+    assert t.status("a") == "posted" and len(t.sap.invoices) == 1
+    t.close()
+    t.folder.run("DELETE FROM sap_invoices.files")
+    t.folder.close()
+
+
+def check_restart():
+    """After losing the database, the next visit starts everything again."""
+    stopped = []
+    make = lambda: SimpleNamespace(broken=False, stop=lambda: stopped.append(1))
+    service = Service(make)
+    one = service.get()
+    assert service.get() is one
+    one.broken = True
+    assert service.get() is not one and stopped == [1]
+
+
 def main():
-    for check, fail in [(check_approval, None), (check_trouble, "lost-request"), (check_email, None)]:
-        with tempfile.TemporaryDirectory() as folder:
-            t = Setup(folder, fail)
-            check(t)
-            if check is not check_trouble:
-                t.close()
-    print("All web checks passed.")
+    database = sys.argv[1] if len(sys.argv) > 1 else None  # the address of a throwaway Postgres
+    if database:
+        if "@127.0.0.1:" not in database:
+            sys.exit("Only for a throwaway database on this PC: the test deletes data.")
+        check_database(database)
+    for check, fail in [(check_approval, None), (check_trouble, "lost-request"), (check_email, None),
+                        (check_login, None)]:
+        for use_database in ([False, True] if database else [False]):
+            with tempfile.TemporaryDirectory() as path:
+                folder = DatabaseFolder(database) if use_database else LocalFolder(path)
+                t = Setup(folder, fail)
+                check(t)
+                if check is not check_trouble:
+                    t.close()
+                if use_database:
+                    folder.run("DELETE FROM sap_invoices.files")
+                folder.close()
+    check_restart()
+    print(f"All web checks passed{', also with a database' if database else ''}.")
 
 
 if __name__ == "__main__":

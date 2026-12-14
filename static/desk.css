@@ -15,6 +15,7 @@ body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-seri
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 16px; margin: 0; }
 header form { margin-left: auto; }
+header form.log-out { margin-left: 0; }
 main { max-width: 900px; margin: 0 auto; padding: 12px 20px 40px; }
 section { margin-top: 28px; }
 h2 { font-size: 15px; margin: 0 0 10px; }
@@ -36,6 +37,10 @@ th { color: var(--muted); font-weight: normal; border-top: 0; white-space: nowra
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 button { font: inherit; padding: 7px 16px; border-radius: 10px; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 button.main { background: var(--main); border-color: var(--main); color: var(--main-text); }
+.login { min-height: 100vh; display: grid; place-items: center; }
+.login form { width: min(340px, 90vw); display: flex; flex-direction: column; gap: 10px; padding: 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.login h1 { font-size: 18px; margin: 0 0 8px; }
+.login input { font: inherit; padding: 10px 12px; border: 1px solid var(--muted); border-radius: 10px; background: var(--bg); color: inherit; }
 button:disabled { opacity: .5; cursor: default; }
 a { color: inherit; }
 :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }

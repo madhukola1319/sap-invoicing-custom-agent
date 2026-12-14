@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="robots" content="noindex">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SAP Invoice Agent</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='desk.css') }}">
@@ -10,18 +11,24 @@
 <body>
   <header>
     <h1>SAP Invoice Agent</h1>
-    <span class="muted">Practice SAP on this PC. Nothing goes to a real SAP system</span>
+    <span class="muted">Practice SAP {{ where }}. Nothing goes to a real SAP system</span>
     <form method="post" action="{{ url_for('check_inbox') }}">
       <input type="hidden" name="token" value="{{ token }}">
       <button>Check inbox now</button>
     </form>
+    {% if can_log_out %}
+    <form method="post" action="{{ url_for('logout') }}" class="log-out">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button>Log out</button>
+    </form>
+    {% endif %}
   </header>
   <main>
     {% if notice %}
     <p class="notice" role="status">That invoice changed after the page was loaded, so nothing was done. Please look again.</p>
     {% endif %}
     <p class="muted">Send PDF invoices to <strong>{{ address }}</strong></p>
-    <p id="offline" class="notice" hidden>The program has stopped. Start it again with: python web.py</p>
+    <p id="offline" class="notice" hidden>The page can't reach the program. On your PC, start it again with python web.py. On Render, wait a minute and reload</p>
     <div id="list">{% include "list.html" %}</div>
   </main>
 </body>

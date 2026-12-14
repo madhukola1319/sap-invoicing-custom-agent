@@ -23,6 +23,7 @@ from posting import (LINES, Poster, PostingError, Refused, Unknown, add_posted, 
 from practice_sap import SERVICE, DemoOrders, PracticeSap, make_server
 from process_invoices import load_from_sap
 from sap_client import SapClient, SapError
+from storage import LocalFile
 
 HERE = Path(__file__).parent
 DATA = json.loads((HERE / "purchase_orders.json").read_text(encoding="utf-8"))
@@ -303,13 +304,13 @@ def check_posting():
     @contextlib.contextmanager
     def practice(fail=None):
         with tempfile.TemporaryDirectory() as folder:
-            sap = PracticeSap(DemoOrders(copy.deepcopy(DATA)), Path(folder) / "sap.json")
+            sap = PracticeSap(DemoOrders(copy.deepcopy(DATA)), LocalFile(Path(folder) / "sap.json"))
             server = make_server(sap, port=0, fail=fail)
             server.RequestHandlerClass.log_message = lambda *args: None
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 yield sap, Poster(f"http://127.0.0.1:{server.server_port}{SERVICE}",
-                                  Path(folder) / "log.jsonl", timeout=10)
+                                  LocalFile(Path(folder) / "log.jsonl"), timeout=10)
             finally:
                 server.shutdown()
                 server.server_close()

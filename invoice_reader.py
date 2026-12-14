@@ -59,7 +59,11 @@ class ReadError(Exception):
 def read_invoice(path, client=None):
     """Returns (Invoice, cost in dollars)."""
     client = client or anthropic.Anthropic()
-    pdf = base64.standard_b64encode(Path(path).read_bytes()).decode("ascii")
+    # A path, or a file from storage.py
+    content = (path if hasattr(path, "read_bytes") else Path(path)).read_bytes()
+    if not content:
+        raise ReadError("the PDF is missing or empty")
+    pdf = base64.standard_b64encode(content).decode("ascii")
     response = client.messages.parse(
         model=MODEL,
         max_tokens=16000,

@@ -13,6 +13,7 @@ from pathlib import Path
 import email_invoices
 from email_invoices import SettingsError, Watcher, settings
 from posting import Unknown
+from storage import LocalFolder
 
 PDF = b"%PDF-1.4 made up"
 ME = "me@example.com"
@@ -78,12 +79,12 @@ def run(mails, checks=1, failed=0, results=(), poster=None):
     email_invoices.approve_and_post = lambda *args: list(results)
     printed = io.StringIO()
     with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(printed):
-        watcher = Watcher(None, None, poster or FakePoster(), saved=Path(folder) / "saved",
+        watcher = Watcher(None, None, poster or FakePoster(), folder=LocalFolder(folder),
                           connect=lambda *args: inbox)
         for _ in range(checks):
             watcher.check()
         for file, _ in seen:
-            assert file.parent == Path(folder) / "saved", file
+            assert file.path.parent == Path(folder) / "email_invoices", file
     return inbox, seen, printed.getvalue()
 
 

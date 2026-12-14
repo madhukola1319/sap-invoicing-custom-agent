@@ -20,9 +20,10 @@ from decimal import Decimal
 from pathlib import Path
 
 from checks import item_key, number, po_key, same_id
+from storage import LocalFile
 
 PRACTICE_SAP = "http://127.0.0.1:8100/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/"
-LOG = Path(__file__).with_name("results") / "postings.jsonl"
+LOG = LocalFile(Path(__file__).with_name("results") / "postings.jsonl")
 LINES = "to_SuplrInvcItemPurOrdRef"
 CENT = Decimal("0.01")
 
@@ -232,23 +233,20 @@ class Poster:
         return None
 
     def write_log(self, event, posting, detail=""):
-        self.log.parent.mkdir(exist_ok=True)
-        with open(self.log, "a", encoding="utf-8") as file:
-            file.write(json.dumps({
-                "time": datetime.now().isoformat(timespec="seconds"), "event": event,
-                "supplier": posting["InvoicingParty"], "invoice": posting["SupplierInvoiceIDByInvcgParty"],
-                "gross": posting["InvoiceGrossAmount"], "currency": posting["DocumentCurrency"],
-                "detail": detail}) + "\n")
+        self.log.append_text(json.dumps({
+            "time": datetime.now().isoformat(timespec="seconds"), "event": event,
+            "supplier": posting["InvoicingParty"], "invoice": posting["SupplierInvoiceIDByInvcgParty"],
+            "gross": posting["InvoiceGrossAmount"], "currency": posting["DocumentCurrency"],
+            "detail": detail}) + "\n")
 
     def unanswered(self, posting):
         """Did an earlier attempt to send this invoice end without a clear answer?"""
         last = None
-        if self.log.exists():
-            for row in map(json.loads, self.log.read_text(encoding="utf-8").splitlines()):
-                same = (row["supplier"], row["invoice"]) == (
-                    posting["InvoicingParty"], posting["SupplierInvoiceIDByInvcgParty"])
-                if same and row["event"] != "rejected":
-                    last = row["event"]
+        for row in map(json.loads, (self.log.read_text() or "").splitlines()):
+            same = (row["supplier"], row["invoice"]) == (
+                posting["InvoicingParty"], posting["SupplierInvoiceIDByInvcgParty"])
+            if same and row["event"] != "rejected":
+                last = row["event"]
         return last in ("sending", "unknown")
 
     def post(self, posting):

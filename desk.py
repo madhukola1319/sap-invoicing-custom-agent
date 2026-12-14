@@ -8,26 +8,24 @@ web.py shows what's here. Invoices arrive by email, are checked, and then wait f
     unclear   it was sent, but SAP's answer got lost. Look in SAP
     posted, rejected
 
-Everything is kept in results/invoices.json, so a restart loses nothing.
+Everything is kept in invoices.json, in results/ or in the database (see storage.py), so
+a restart loses nothing.
 """
 
 import json
-import os
 import secrets
 import threading
 from collections import deque
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
+from pathlib import PurePosixPath
 
 import anthropic
 
-from email_invoices import SAVED, Watcher
+from email_invoices import Watcher
 from posting import LINES, NotSent, Refused, Unknown, printable, sap_date
 from process_invoices import check_one, start_data
-from sap_client import SapError
-
-FILE = Path(__file__).with_name("results") / "invoices.json"
+from storage import StorageError
 
 
 class Changed(Exception):
@@ -35,16 +33,14 @@ class Changed(Exception):
 
 
 class Desk:
-    def __init__(self, sap, client, poster, file=FILE, saved=SAVED):
+    def __init__(self, sap, client, poster, folder):
         self.sap, self.client, self.poster = sap, client, poster
-        self.file, self.saved = Path(file), Path(saved)
+        self.folder, self.file = folder, folder.file("invoices.json")
         self.lock = threading.RLock()       # for the records: held only for a moment
         self.checking = threading.Lock()    # one check at a time, so that two invoices
         #                                     can't both claim the same goods receipt
         self.messages = deque(maxlen=20)
-        self.records = {}
-        if self.file.exists():
-            self.records = json.loads(self.file.read_text(encoding="utf-8"))
+        self.records = json.loads(self.file.read_text() or "{}")
         for record in self.records.values():  # the program stopped in the middle of something
             if record["status"] == "posting":
                 record.update(status="unclear", note="The program stopped while this was being posted")
@@ -53,16 +49,18 @@ class Desk:
 
     # --- Records ------------------------------------------------------------------------
 
-    def log(self, text):
-        text = printable(f"{datetime.now():%H:%M:%S}  {text}")
-        print(text, flush=True)
-        self.messages.appendleft(text)
+    def log(self, text, public=None):
+        """Show a message on the page and print it. public= is printed instead, so that
+        Render's logs don't collect email addresses and subjects."""
+        now = f"{datetime.now():%H:%M:%S}"
+        print(printable(f"{now}  {public or text}"), flush=True)
+        self.messages.appendleft(printable(f"{now}  {text}"))
+
+    def pdf(self, name):
+        return self.folder.file(f"email_invoices/{name}")
 
     def save(self):
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        new = self.file.with_suffix(".new")  # a crash while writing can't damage the old file
-        new.write_text(json.dumps(self.records, indent=1), encoding="utf-8")
-        os.replace(new, self.file)
+        self.file.write_text(json.dumps(self.records, indent=1))
 
     def update(self, key, **changes):
         """Change a record. Its new version makes older buttons on the page invalid."""
@@ -96,14 +94,14 @@ class Desk:
                 return
             if old and old["status"] != "failed":  # the email was marked as unread again
                 key = f"{key}_{secrets.token_hex(3)}"
-            self.records[key] = {"file": file.name, "name": printable(name)[:100], "sender": sender,
+            self.records[key] = {"file": PurePosixPath(file.name).name, "name": printable(name)[:100], "sender": sender,
                                  "subject": printable(subject), "received": datetime.now().isoformat()}
             self.update(key, status="checking", note="")
         self.check(key)
 
     def check(self, key):
         """Read and check one PDF, and store the result."""
-        file = self.saved / self.records[key]["file"]
+        file = self.pdf(self.records[key]["file"])
         with self.checking:
             try:
                 # First the waiting ones, then SAP's: an invoice approved in between is
@@ -119,6 +117,8 @@ class Desk:
                                                               "Check ANTHROPIC_API_KEY in .env")
             except Unknown as error:
                 return self.update(key, status="failed", note=str(error))
+            except StorageError:
+                raise  # it couldn't be saved as failed either
             except Exception as error:  # whatever it is, it must never look like a good invoice
                 self.log(f"Unexpected problem: {type(error).__name__}: {error}")
                 return self.update(key, status="failed", note=f"Unexpected problem ({type(error).__name__})")
@@ -159,6 +159,8 @@ class Desk:
             self.update(key, status="waiting", note=f"Not posted: {error}")
         except Refused as error:
             self.update(key, status="review", problems=[f"SAP refused it: {error}"])
+        except StorageError:
+            raise  # it's still saved as "posting", so after a restart it's "unclear"
         except Exception as error:  # it may have been sent, so never call it unposted
             if not isinstance(error, Unknown):
                 self.log(f"Unexpected problem while posting: {type(error).__name__}: {error}")
@@ -195,15 +197,16 @@ class DeskWatcher(Watcher):
     """Puts emailed invoices on the desk, instead of asking in the terminal."""
 
     def __init__(self, desk, **options):
-        super().__init__(desk.sap, desk.client, desk.poster, saved=desk.saved, log=desk.log, **options)
+        super().__init__(desk.sap, desk.client, desk.poster, folder=desk.folder, log=desk.log, **options)
         self.desk = desk
         self.handled = set()  # done, but not marked as read yet
 
     def handle(self, uid, sender, subject, pdfs):
         if uid not in self.handled:
-            self.log(f'Email from {sender}: "{subject}", {len(pdfs)} PDF(s)')
+            self.log(f'Email from {sender}: "{subject}", {len(pdfs)} PDF(s)',
+                     public=f"An email arrived with {len(pdfs)} PDF(s)")
             for file, (name, _) in zip(self.save_pdfs(uid, pdfs), pdfs):
-                self.desk.add(file.stem, file, name, sender, subject)
+                self.desk.add(PurePosixPath(file.name).stem, file, name, sender, subject)
             self.handled.add(uid)
         return True  # it's on the page now, also if it failed, so the email is done
 

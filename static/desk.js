@@ -8,9 +8,10 @@ let sending = false;
 const target = (element) => element.closest("form")?.action ?? element.href;
 
 async function refresh() {
-  if (sending) return;
+  if (sending || document.hidden) return; // a hidden tab doesn't keep Render awake
   try {
     const response = await fetch("/list");
+    if (response.status === 401) { location.reload(); return; } // the login has ended
     if (!response.ok) throw new Error(response.status);
     const html = await response.text();
     offline.hidden = true;

@@ -35,9 +35,10 @@ from dotenv import load_dotenv
 from posting import Poster, Unknown, approve_and_post, printable
 from process_invoices import check_files, start_data
 from sap_client import SapClient
+from storage import LocalFolder
 
 HERE = Path(__file__).parent
-SAVED = HERE / "results" / "email_invoices"
+FOLDER = LocalFolder(HERE / "results")
 IMAP_SERVER = "imap.gmail.com"
 CHECK_EVERY_SECONDS = 60
 MAX_EMAILS_PER_CHECK = 5
@@ -141,9 +142,9 @@ def pdfs_in(message):
 
 
 class Watcher:
-    def __init__(self, sap, client, poster, ask=input, saved=SAVED, connect=open_inbox, log=log):
+    def __init__(self, sap, client, poster, ask=input, folder=FOLDER, connect=open_inbox, log=log):
         self.sap, self.client, self.poster, self.ask = sap, client, poster, ask
-        self.saved, self.connect, self.log = saved, connect, log
+        self.folder, self.connect, self.log = folder, connect, log
         self.skip = set()   # emails to leave alone, so that each is reported once
         self.attempts = {}
 
@@ -204,13 +205,12 @@ class Watcher:
             close(inbox)
 
     def save_pdfs(self, uid, pdfs):
-        self.saved.mkdir(parents=True, exist_ok=True)
         files = []
         for position, (name, content) in enumerate(pdfs, 1):
             # Our own file name: one from an email could point to another folder
-            file = self.saved / f"email{uid}_{position}.pdf"
+            file = self.folder.file(f"email_invoices/email{uid}_{position}.pdf")
             file.write_bytes(content)
-            self.log(f"  {name} saved as {file.name}")
+            self.log(f"  {name} saved as email{uid}_{position}.pdf")
             files.append(file)
         return files
 
