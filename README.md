@@ -13,7 +13,8 @@ This project isn't affiliated with or endorsed by SAP.
 
 1. Read PO-based invoices (PDF) and check them against demo purchase orders. **(working)**
 2. Read suppliers and purchase orders from SAP's free API sandbox. **(working)**
-3. Post approved invoices to an S/4HANA trial system.
+3. Approve invoices and post them to a practice SAP on your own PC. **(working)**
+4. Post to an S/4HANA trial system.
 
 Nothing is ever posted without a person approving it first.
 
@@ -65,6 +66,27 @@ works out what was received from the goods movements and what was invoiced from 
 posted invoices, including reversals. If it meets something it doesn't support,
 such as a different price unit of measure, the invoice goes to a person.
 
+## Approve and post (practice SAP)
+
+[practice_sap.py](practice_sap.py) is a small stand-in for SAP's supplier invoice
+API that runs only on your PC. It isn't SAP software, and passing its checks
+doesn't prove that a real SAP would accept a posting.
+
+```powershell
+python practice_sap.py                # terminal 1: leave it running
+python process_invoices.py --post     # terminal 2: type yes for each invoice to post
+```
+
+- Add `--sap` to both commands to use orders from SAP's sandbox.
+- `python practice_sap.py --reset` starts again with nothing posted.
+- `python practice_sap.py --fail lost-answer` loses the answer to the next posting,
+  to show that the invoice still isn't posted twice.
+
+The program chooses the goods receipt (one that covers the quantity, or else the
+oldest first) and the tax code (from a table in [posting.py](posting.py)), and shows
+both before you decide. Every decision is logged in `results/postings.jsonl`.
+[posting.py](posting.py) refuses to send to any address except this PC.
+
 ## Files
 
 | File | What it does |
@@ -73,6 +95,8 @@ such as a different price unit of measure, the invoice goes to a person.
 | [invoice_reader.py](invoice_reader.py) | Reads a PDF with Claude. The only AI part |
 | [checks.py](checks.py) | The rules. Plain Python |
 | [sap_client.py](sap_client.py) | Reads orders, receipts and invoices from SAP |
+| [posting.py](posting.py) | Builds the posting, asks you, and sends it |
+| [practice_sap.py](practice_sap.py) | A practice SAP on your PC |
 | [purchase_orders.json](purchase_orders.json) | Made-up orders, standing in for SAP |
 | [make_invoices.py](make_invoices.py) | Makes the PDFs in [demo_invoices/](demo_invoices/) |
 | [make_sandbox_invoices.py](make_sandbox_invoices.py) | Makes PDFs for orders in SAP's sandbox |

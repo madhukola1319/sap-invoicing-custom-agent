@@ -126,6 +126,7 @@ class SapClient:
         order = {
             **self.supplier(supplier),
             "supplier_id": supplier,
+            "company_code": header["CompanyCode"],
             "currency": header["DocumentCurrency"],
             "notes": notes,
             "items": {},
@@ -180,9 +181,42 @@ class SapClient:
             "unit_price": plain(price), "price_per": plain(price_per),
             "ordered": plain(item["OrderQuantity"]), "received": plain(received),
             "invoiced": plain(invoiced),
+            "unit": unit, "tax_code": item.get("TaxCode") or "",
+            "gr_based": bool(item["InvoiceIsGoodsReceiptBased"]),
+            "receipts": self.open_receipts(receipts, billed, credits),
             "receipt_expected": bool(item["GoodsReceiptIsExpected"] or item["InvoiceIsGoodsReceiptBased"]),
             "notes": sorted(set(notes)),
         }
+
+    def open_receipts(self, receipts, billed, credits):
+        """What's left to invoice on each goods receipt, oldest first.
+
+        None means that it can't be worked out, so nobody should choose one."""
+        left = {}
+        name = lambda row, document, year, item: (row.get(document), row.get(year),
+                                                  str(row.get(item) or "").lstrip("0"))
+        for row in receipts:
+            if row["GoodsMovementType"] == "101":
+                left[name(row, "MaterialDocument", "MaterialDocumentYear", "MaterialDocumentItem")] = \
+                    Decimal(row["QuantityInEntryUnit"])
+        changes = [(name(row, "ReversedMaterialDocument", "ReversedMaterialDocumentYear",
+                         "ReversedMaterialDocumentItem"),
+                    Decimal(row["QuantityInEntryUnit"]) * (1 if row["GoodsMovementType"] in ADDS else -1))
+                   for row in receipts if row["GoodsMovementType"] not in NO_EFFECT | {"101"}]
+        for row in billed:
+            if row.get("IsSubsequentDebitCredit") or row.get("SuplrInvcDeliveryCostCndnType"):
+                continue
+            quantity = Decimal(row["QuantityInPurchaseOrderUnit"])
+            changes.append((name(row, "ReferenceDocument", "ReferenceDocumentFiscalYear", "ReferenceDocumentItem"),
+                            quantity if credits[row["SupplierInvoice"], row["FiscalYear"]] else -quantity))
+        for receipt, change in changes:
+            if receipt not in left:
+                return None
+            left[receipt] += change
+        if any(quantity < 0 for quantity in left.values()):
+            return None
+        return [{"document": document, "year": year, "item": item, "open": plain(quantity)}
+                for (document, year, item), quantity in left.items()]
 
     def credit_memos(self, billed):
         """Which invoices are credit memos? SAP reverses an invoice by posting one."""

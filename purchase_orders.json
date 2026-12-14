@@ -2,25 +2,36 @@
   "company": {"name": "Demo Trading Ltd", "currency": "GBP"},
   "purchase_orders": {
     "4500000101": {
+      "company_code": "DEMO", "supplier_id": "DEMO-1001",
       "supplier": "Northwind Paper Demo Ltd", "supplier_tax_ids": ["GB000000101"],
       "supplier_bank_accounts": ["DEMO-BANK-0101"], "currency": "GBP",
       "items": {
-        "10": {"material": "PAPER-A4", "description": "A4 copier paper, box", "unit_price": "18.50", "ordered": "100", "received": "60", "invoiced": "0"},
-        "20": {"material": "TONER-BK", "description": "Black toner cartridge", "unit_price": "62.00", "ordered": "10", "received": "10", "invoiced": "0"}
+        "10": {"material": "PAPER-A4", "description": "A4 copier paper, box", "unit_price": "18.50", "ordered": "100", "received": "60", "invoiced": "0",
+          "unit": "PC", "tax_code": "V1", "receipt_expected": true, "gr_based": true,
+          "receipts": [{"document": "5000000001", "year": "2026", "item": "1", "open": "45"}, {"document": "5000000003", "year": "2026", "item": "1", "open": "15"}]},
+        "20": {"material": "TONER-BK", "description": "Black toner cartridge", "unit_price": "62.00", "ordered": "10", "received": "10", "invoiced": "0",
+          "unit": "PC", "tax_code": "V1", "receipt_expected": true, "gr_based": true,
+          "receipts": [{"document": "5000000001", "year": "2026", "item": "2", "open": "10"}]}
       }
     },
     "4500000102": {
+      "company_code": "DEMO", "supplier_id": "DEMO-1002",
       "supplier": "Musterteile Demo GmbH", "supplier_tax_ids": ["DE000000102"],
       "supplier_bank_accounts": ["DEMO-BANK-0102"], "currency": "EUR",
       "items": {
-        "10": {"material": "BOLT-M8", "description": "Hex bolt M8", "unit_price": "0.35", "ordered": "5000", "received": "5000", "invoiced": "0"}
+        "10": {"material": "BOLT-M8", "description": "Hex bolt M8", "unit_price": "0.35", "ordered": "5000", "received": "5000", "invoiced": "0",
+          "unit": "PC", "tax_code": "V2", "receipt_expected": true, "gr_based": true,
+          "receipts": [{"document": "5000000002", "year": "2026", "item": "1", "open": "5000"}]}
       }
     },
     "4500000103": {
+      "company_code": "DEMO", "supplier_id": "DEMO-1003",
       "supplier": "Brightside Office Demo Ltd", "supplier_tax_ids": ["GB000000103"],
       "supplier_bank_accounts": ["DEMO-BANK-0103"], "currency": "GBP",
       "items": {
-        "10": {"material": "CHAIR-ERG", "description": "Ergonomic office chair", "unit_price": "145.00", "ordered": "10", "received": "6", "invoiced": "0"}
+        "10": {"material": "CHAIR-ERG", "description": "Ergonomic office chair", "unit_price": "145.00", "ordered": "10", "received": "6", "invoiced": "0",
+          "unit": "PC", "tax_code": "V1", "receipt_expected": true, "gr_based": true,
+          "receipts": [{"document": "5000000004", "year": "2026", "item": "1", "open": "6"}]}
       }
     }
   },

@@ -3,10 +3,13 @@
 Run with:  python test_invoices.py
 """
 
+import contextlib
 import copy
 import gzip
 import io
 import json
+import tempfile
+import threading
 import urllib.error
 import urllib.parse
 from datetime import date
@@ -15,6 +18,9 @@ from types import SimpleNamespace
 
 from checks import check_invoice, reserve
 from invoice_reader import Invoice, ReadError, read_invoice
+from posting import (LINES, Poster, PostingError, Refused, Unknown, add_posted, approve_and_post, approved,
+                     build_posting, describe)
+from practice_sap import SERVICE, DemoOrders, PracticeSap, make_server
 from process_invoices import load_from_sap
 from sap_client import SapClient, SapError
 
@@ -112,12 +118,16 @@ def order_row(**changes):
             "PurchaseOrderItemText": "Paper", "PurchasingDocumentDeletionCode": "", "IsReturnsItem": False,
             "IsFinallyInvoiced": False, "PurchaseOrderQuantityUnit": "PC", "OrderPriceUnit": "PC",
             "NetPriceAmount": "1850.00", "NetPriceQuantity": "100", "OrderQuantity": "100",
-            "GoodsReceiptIsExpected": True, "InvoiceIsGoodsReceiptBased": False, **changes}
+            "GoodsReceiptIsExpected": True, "InvoiceIsGoodsReceiptBased": False,
+            "TaxCode": "I0", **changes}
 
 
-def movement(kind, quantity, unit="PC"):
+def movement(kind, quantity, unit="PC", document="50", reverses=None):
     return {"PurchaseOrderItem": "10", "GoodsMovementType": kind, "QuantityInEntryUnit": quantity,
-            "EntryUnit": unit}
+            "EntryUnit": unit, "MaterialDocument": document, "MaterialDocumentYear": "2026",
+            "MaterialDocumentItem": "0001", "ReversedMaterialDocument": reverses or "",
+            "ReversedMaterialDocumentYear": "2026" if reverses else "0000",
+            "ReversedMaterialDocumentItem": "1" if reverses else "0"}
 
 
 def billed(document, quantity, **changes):
@@ -138,7 +148,7 @@ def fake_sap(item=None, receipts=(), refs=(), credits=(), posted=(), broken=None
         if broken and name == broken[0]:
             raise urllib.error.HTTPError(url, broken[1], "error", {}, None)
         rows = {
-            "A_PurchaseOrder": {"Supplier": "S1", "InvoicingParty": "", "DocumentCurrency": "GBP",
+            "A_PurchaseOrder": {"CompanyCode": "1710", "Supplier": "S1", "InvoicingParty": "", "DocumentCurrency": "GBP",
                                 "PurchasingDocumentDeletionCode": "", "ReleaseIsNotCompleted": False},
             "A_PurchaseOrderItem": [order_row(**(item or {}))],
             "A_MaterialDocumentItem": list(receipts),
@@ -172,6 +182,16 @@ def check_sap():
                        billed("54", "9", IsSubsequentDebitCredit="X"),
                        billed("55", "9", SuplrInvcDeliveryCostCndnType="FRA1")], credits=["'52'"])
     assert found["invoiced"] == "20", found
+
+    # Each receipt: what was reversed or invoiced is no longer open
+    bill = lambda document, quantity: billed(document, quantity, ReferenceDocument="71",
+                                             ReferenceDocumentFiscalYear="2026", ReferenceDocumentItem="1")
+    moves = [movement("101", "30", document="70"), movement("102", "30", document="72", reverses="70"),
+             movement("101", "50", document="71")]
+    found = item(receipts=moves, refs=[bill("51", "20"), bill("52", "20"), bill("53", "5")], credits=["'52'"])
+    assert [(r["document"], r["open"]) for r in found["receipts"]] == [("70", "0"), ("71", "45")], found
+    assert item(receipts=moves, refs=[billed("51", "5")])["receipts"] is None  # names no receipt
+    assert item(receipts=[movement("101", "5"), movement("122", "1")])["receipts"] is None
 
     # Anything unusual sends the invoice to a person
     for answers, note in [
@@ -222,6 +242,130 @@ def check_sap():
     assert asked and all(request.get_method() == "GET" for request in asked)
 
 
+def refused(call, kind):
+    """The message of the error that call() must raise."""
+    try:
+        call()
+    except kind as error:
+        return str(error)
+    raise AssertionError(f"expected {kind.__name__}")
+
+
+def check_building():
+    order = copy.deepcopy(DATA["purchase_orders"]["4500000101"])
+    posting = build_posting(invoice(), order, TODAY)
+    lines = posting[LINES]["results"]
+    # 40 fits in the receipt of 45, and 5 toners in the receipt of 10
+    assert [(l["ReferenceDocument"], l["ReferenceDocumentItem"], l["QuantityInPurchaseOrderUnit"], l["TaxCode"])
+            for l in lines] == [("5000000001", "1", "40", "V1"), ("5000000001", "2", "5", "V1")], lines
+    assert posting["PostingDate"] == "/Date(1797033600000)/"  # 12 December 2026
+    assert order == DATA["purchase_orders"]["4500000101"]  # nothing is used up until it's reserved
+
+    # 50 needs both receipts, and the amounts still add up to the cent
+    split = build_posting(invoice({"quantity": "50", "amount": "925.01"}), order, TODAY)[LINES]["results"]
+    assert [(l["QuantityInPurchaseOrderUnit"], l["SupplierInvoiceItemAmount"]) for l in split[:2]] == \
+        [("45", "832.51"), ("5", "92.50")], split
+    exact = build_posting(invoice({"quantity": "15"}), order, TODAY)[LINES]["results"]
+    assert exact[0]["ReferenceDocument"] == "5000000003"  # an exact fit wins
+
+    # If anything is unclear, there's no posting
+    assert "no tax code for 7%" in refused(lambda: build_posting(invoice(tax_rate="7"), order), PostingError)
+    assert "16 characters" in refused(lambda: build_posting(invoice(invoice_number="X" * 17), order), PostingError)
+    order["items"]["10"]["receipts"] = None
+    assert "unclear which goods receipt" in refused(lambda: build_posting(invoice(), order), PostingError)
+    order["items"]["10"]["gr_based"] = False
+    assert "ReferenceDocument" not in build_posting(invoice(), order)[LINES]["results"][0]
+
+    # The person sees the posting itself, and only a typed yes counts
+    order = copy.deepcopy(DATA["purchase_orders"]["4500000101"])
+    order["items"]["10"]["tax_code"] = "V9"
+    order["supplier"] = "Evil\x1b[2J\nPO"
+    shown = describe(posting, order)
+    assert "goods receipt 5000000001/1: 40 PC" in shown and "= 1260.00 GBP" in shown, shown
+    assert "the order has tax code V9" in shown and "\x1b" not in shown and "\nPO" not in shown, shown
+    for answer, expected in {"yes": True, " YES ": True, "y": False, "": False, "no": False,
+                             "yes please": False}.items():
+        assert approved(lambda _: answer) is expected, answer
+
+    def no_answer(question):
+        raise EOFError
+    assert approved(no_answer) is False
+
+
+def check_posting():
+    """Post to the practice SAP over HTTP, including when things go wrong."""
+    for url in ("https://sandbox.api.sap.com/", "http://127.0.0.1.example.com/", "http://127.0.0.1@example.com/"):
+        refused(lambda: Poster(url), PostingError)
+
+    def posting(**changes):
+        return build_posting(invoice(**changes), DATA["purchase_orders"]["4500000101"], TODAY)
+
+    @contextlib.contextmanager
+    def practice(fail=None):
+        with tempfile.TemporaryDirectory() as folder:
+            sap = PracticeSap(DemoOrders(copy.deepcopy(DATA)), Path(folder) / "sap.json")
+            server = make_server(sap, port=0, fail=fail)
+            server.RequestHandlerClass.log_message = lambda *args: None
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                yield sap, Poster(f"http://127.0.0.1:{server.server_port}{SERVICE}",
+                                  Path(folder) / "log.jsonl", timeout=10)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    events = lambda poster: [json.loads(row)["event"] for row in poster.log.read_text().splitlines()]
+
+    with practice() as (sap, poster):
+        with contextlib.redirect_stdout(io.StringIO()):
+            proposal = (posting(), DATA["purchase_orders"]["4500000101"])
+            assert approve_and_post([proposal], poster, lambda _: "no") == 0
+        assert sap.invoices == [] and events(poster) == ["rejected"]
+        assert poster.post(posting()) == "5199000001/2026"
+        assert "already in SAP" in refused(lambda: poster.post(posting()), Refused)
+        assert len(sap.invoices) == 1
+
+        # The practice SAP makes its own checks
+        assert "more than the 20 left" in refused(lambda: poster.post(posting(invoice_number="NW-2")), Refused)
+
+        def changed(line=None, **changes):
+            new = {**posting(invoice_number="NW-3"), **changes}
+            new[LINES]["results"][0].update({"QuantityInPurchaseOrderUnit": "5", **(line or {})})
+            return refused(lambda: poster.post(new), Refused)
+        assert "goods receipt 5000000001" in changed({"QuantityInPurchaseOrderUnit": "6"})
+        assert "balance isn't zero" in changed(InvoiceGrossAmount="1300.00")
+        assert "balance isn't zero" in changed({"TaxCode": "V2"})
+        assert "needs a reference" in changed({"ReferenceDocument": "1"})
+        assert "CompanyCode" in changed(CompanyCode="1710")
+        assert "already been entered" in changed(SupplierInvoiceIDByInvcgParty="NW 2026 0900")
+        assert "couldn't be understood" in changed({"SupplierInvoiceItemAmount": "lots"})
+        assert len(sap.invoices) == 1
+
+        # The next run knows what was posted
+        data = copy.deepcopy(DATA)
+        add_posted("4500000101", data["purchase_orders"]["4500000101"], poster.posted(), data)
+        again = " / ".join(check_invoice(invoice(), data, TODAY))
+        assert "Duplicate" in again and "only 20 received" in again, again
+        assert data["purchase_orders"]["4500000101"]["items"]["10"]["receipts"][0]["open"] == "5"
+        assert PracticeSap(DemoOrders(DATA), sap.file).invoices == sap.invoices  # survives a restart
+
+    # The answer gets lost after posting: it's found in SAP, so it's there exactly once
+    with practice("lost-answer") as (sap, poster):
+        assert poster.post(posting()) == "5199000001/2026"
+        assert len(sap.invoices) == 1 and events(poster) == ["sending", "posted"]
+
+    # Lost before posting: not sent again by itself, and the next run warns
+    for failure in ("lost-request", "busy"):
+        with practice(failure) as (sap, poster):
+            refused(lambda: poster.post(posting()), Unknown)
+            assert sap.invoices == [] and events(poster) == ["sending", "unknown"]
+            assert poster.unanswered(posting())
+            assert poster.post(posting()) and not poster.unanswered(posting())  # after a new yes
+
+    # SAP isn't running: nothing is sent
+    assert "wasn't sent" in refused(lambda: poster.post(posting()), Refused)
+
+
 def check_reader():
     """The right request is sent, and an unfinished answer is never used."""
     sent = {}
@@ -249,5 +393,7 @@ if __name__ == "__main__":
     check_rules()
     check_reserve()
     check_sap()
+    check_building()
+    check_posting()
     check_reader()
     print("All invoice checks passed.")
