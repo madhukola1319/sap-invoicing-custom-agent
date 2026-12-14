@@ -22,12 +22,13 @@ class Line(BaseModel):
     description: str
     quantity: str = Field(description=AMOUNT)
     unit_price: str = Field(description=AMOUNT)
+    price_per: str = Field(description="How many units the unit price is for: 100 if it says per 100, otherwise 1")
     amount: str = Field(description=f"Net amount of the line. {AMOUNT}")
 
 
 class Invoice(BaseModel):
     supplier: str
-    supplier_vat_id: str | None
+    supplier_tax_id: str | None = Field(description="The supplier's VAT or tax ID")
     bank_account: str | None = Field(description="Account the invoice asks to be paid into")
     invoice_number: str
     invoice_date: str = Field(description="YYYY-MM-DD")

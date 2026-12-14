@@ -37,7 +37,8 @@ GERMAN = {
 
 
 def make(file, supplier, number, date, po, lines, rate="20", currency="GBP",
-         words=ENGLISH, gross=None, bank=None, note=None):
+         words=ENGLISH, gross=None, bank=None, note=None, folder=FOLDER, per=1):
+    """per=100 means that the price is for 100 pieces."""
     name, vat_id, usual_bank = supplier
 
     def show(value):
@@ -73,9 +74,10 @@ def make(file, supplier, number, date, po, lines, rate="20", currency="GBP",
     pdf.set_font("Helvetica", "", 10)
     net = Decimal(0)
     for (item, material, description), quantity, price in lines:
-        amount = (Decimal(quantity) * Decimal(price)).quantize(Decimal("0.01"))
+        amount = (Decimal(quantity) * Decimal(price) / per).quantize(Decimal("0.01"))
         net += amount
-        values = [item if po else "", material, description, quantity, show(Decimal(price)), show(amount)]
+        shown_price = show(Decimal(price)) + (f" / {per}" if per != 1 else "")
+        values = [item if po else "", material, description, quantity, shown_price, show(amount)]
         for width, value in zip(widths, values):
             pdf.cell(width, 8, value, border=1)
         pdf.ln()
@@ -94,7 +96,7 @@ def make(file, supplier, number, date, po, lines, rate="20", currency="GBP",
         pdf.multi_cell(0, 5, note, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(10)
     line("Made-up invoice for a learning project. Not a request for payment.", 8, "I")
-    pdf.output(str(FOLDER / file))
+    pdf.output(str(folder / file))
 
 
 def main():

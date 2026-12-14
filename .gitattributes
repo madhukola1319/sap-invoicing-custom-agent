@@ -1,0 +1,2 @@
+# PDFs aren't text: git must never change their line endings
+*.pdf binary
