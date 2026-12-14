@@ -87,6 +87,40 @@ oldest first) and the tax code (from a table in [posting.py](posting.py)), and s
 both before you decide. Every decision is logged in `results/postings.jsonl`.
 [posting.py](posting.py) refuses to send to any address except this PC.
 
+## Invoices by email
+
+[email_invoices.py](email_invoices.py) watches a Gmail inbox. For each unread email
+with a PDF attached, it reads the invoice, checks it against SAP's sandbox, asks you,
+and posts to the practice SAP.
+
+1. Use a separate Gmail account with 2-Step Verification, and create an app password.
+2. Fill in `EMAIL_ADDRESS`, `EMAIL_APP_PASSWORD` and `EMAIL_ALLOWED_SENDERS` in `.env`.
+3. Run these in two terminals:
+
+```powershell
+python practice_sap.py --sap          # terminal 1: leave it running
+python email_invoices.py              # terminal 2: checks every minute; Ctrl+C stops
+python email_invoices.py --once       # or check once and stop
+```
+
+Only approved senders are read, and only if Gmail confirms that the email really came
+from them. The text of the email is never used, and an email can't approve anything.
+Emails without a PDF aren't touched. An email is marked as read once each invoice has a
+result; after an error it stays unread and is tried again.
+
+## Web page
+
+```powershell
+python web.py            # then open http://127.0.0.1:5001
+python web.py --reset    # start again: forget practice postings and the page's history
+```
+
+The page does the same as `email_invoices.py`, with buttons instead of questions in the
+terminal, and it starts the practice SAP by itself. Invoices emailed to the inbox appear
+within about a minute. Nothing is posted until you click **Approve and post**. It has no
+login, so it only opens on your own PC. Don't run `email_invoices.py` at the same time:
+whichever checks first gets the email.
+
 ## Files
 
 | File | What it does |
@@ -97,10 +131,15 @@ both before you decide. Every decision is logged in `results/postings.jsonl`.
 | [sap_client.py](sap_client.py) | Reads orders, receipts and invoices from SAP |
 | [posting.py](posting.py) | Builds the posting, asks you, and sends it |
 | [practice_sap.py](practice_sap.py) | A practice SAP on your PC |
+| [web.py](web.py) | The web page, with [templates/](templates/) and [static/](static/) |
+| [desk.py](desk.py) | Keeps the invoices on the page and what you can do with them |
+| [email_invoices.py](email_invoices.py) | Takes invoices from an email inbox |
 | [purchase_orders.json](purchase_orders.json) | Made-up orders, standing in for SAP |
 | [make_invoices.py](make_invoices.py) | Makes the PDFs in [demo_invoices/](demo_invoices/) |
 | [make_sandbox_invoices.py](make_sandbox_invoices.py) | Makes PDFs for orders in SAP's sandbox |
-| [test_invoices.py](test_invoices.py) | Tests for the rules |
+| [test_invoices.py](test_invoices.py) | Tests for the rules and the posting |
+| [test_web.py](test_web.py) | Tests for the page and approvals |
+| [test_email_invoices.py](test_email_invoices.py) | Tests for the email part, without Gmail |
 
 ## Not covered yet
 

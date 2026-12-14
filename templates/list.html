@@ -1,0 +1,66 @@
+{% macro button(invoice, action, text, kind="") %}
+<form method="post" action="{{ url_for('act', key=invoice.id, action=action) }}">
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="version" value="{{ invoice.version }}">
+  <button class="{{ kind }}">{{ text }}</button>
+</form>
+{% endmacro %}
+<p class="muted" role="status">
+  {% if inbox.busy %}Checking the inbox…{% else %}{{ inbox.status }}{% endif %}
+</p>
+{% if inbox.problem %}<p class="notice">{{ inbox.problem }}</p>{% endif %}
+
+{% for title, invoices in groups %}
+<section>
+  <h2>{{ title }} <span class="count">{{ invoices|length }}</span></h2>
+  {% for invoice in invoices %}
+  <article class="{{ invoice.status }}">
+    <div class="top">
+      <h3>{{ invoice.number or invoice.name }}</h3>
+      <span>{{ invoice.supplier }}{% if invoice.supplier_id %} ({{ invoice.supplier_id }}){% endif %}</span>
+      {% if invoice.gross %}<strong class="amount">{{ invoice.gross }} {{ invoice.currency }}</strong>{% endif %}
+    </div>
+
+    {% if invoice.status == "posted" %}<p class="good">Posted as document {{ invoice.document }}</p>{% endif %}
+    {% if invoice.status == "checking" %}<p class="muted">Reading the PDF and checking it against SAP…</p>{% endif %}
+    {% if invoice.status == "posting" %}<p class="muted">Posting…</p>{% endif %}
+    {% if invoice.note %}<p class="bad">{{ invoice.note }}</p>{% endif %}
+    {% if invoice.status == "review" %}
+    <ul class="bad">{% for problem in invoice.problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+    {% endif %}
+
+    {% if invoice.status in ("waiting", "posting", "unclear") %}
+    <div class="scroll"><table>
+      <thead><tr><th>PO / item</th><th>Goods receipt</th><th>Description</th><th>Quantity</th><th>Tax code</th><th class="right">Amount</th></tr></thead>
+      <tbody>
+        {% for line in invoice.lines %}
+        <tr><td>{{ line.po }}</td><td>{{ line.receipt }}</td><td>{{ line.description }}</td><td>{{ line.quantity }}</td><td>{{ line.tax_code }}</td><td class="right">{{ line.amount }}</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot><tr><td colspan="6" class="right">Company {{ invoice.company }} · Net {{ invoice.net }} + tax {{ invoice.tax }} = <strong>{{ invoice.gross }} {{ invoice.currency }}</strong></td></tr></tfoot>
+    </table></div>
+    {% for warning in invoice.warnings %}<p class="warn">Please check: {{ warning }}</p>{% endfor %}
+    {% endif %}
+
+    <div class="actions">
+      {% if invoice.status == "waiting" %}
+        {{ button(invoice, "approve", "Approve and post", "main") }}
+        {{ button(invoice, "reject", "Reject") }}
+      {% elif invoice.status == "unclear" %}
+        {{ button(invoice, "look", "Look in SAP") }}
+      {% elif invoice.status in ("review", "failed", "rejected") %}
+        {{ button(invoice, "check-again", "Check again") }}
+      {% endif %}
+      <a href="{{ url_for('pdf', key=invoice.id) }}" target="_blank" rel="noopener">View PDF</a>
+      <span class="muted">{{ invoice.name }} from {{ invoice.sender }}, {{ invoice.received[:16]|replace("T", " ") }}</span>
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% else %}
+<p class="empty">No invoices yet. Email a PDF invoice to the address above, and it appears here within about a minute.</p>
+{% endfor %}
+
+{% if messages %}
+<details><summary>Activity</summary><ul class="log">{% for message in messages %}<li>{{ message }}</li>{% endfor %}</ul></details>
+{% endif %}

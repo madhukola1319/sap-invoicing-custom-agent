@@ -56,8 +56,8 @@ class DemoOrders:
 
 
 class PracticeSap:
-    def __init__(self, orders, file):
-        self.orders, self.file = orders, Path(file)
+    def __init__(self, orders, file, source="demo"):
+        self.orders, self.file, self.source = orders, Path(file), source
         self.invoices = json.loads(self.file.read_text(encoding="utf-8")) if self.file.exists() else []
 
     def post(self, data):
@@ -174,7 +174,7 @@ def make_server(sap, port=PORT, fail=None):
         def do_GET(self):
             path = self.path.partition("?")[0]
             if path == SERVICE:
-                self.answer(200, {"d": {"EntitySets": ["A_SupplierInvoice"]}}, x_csrf_token=token,
+                self.answer(200, {"d": {"EntitySets": ["A_SupplierInvoice"], "PracticeOrders": sap.source}}, x_csrf_token=token,
                             Set_Cookie=f"practice_session={token}; HttpOnly")
             elif path == SERVICE + "A_SupplierInvoice":
                 self.answer(200, {"d": {"results": sap.invoices}})
@@ -223,7 +223,7 @@ def main():
     else:
         orders = DemoOrders(json.loads((HERE / "purchase_orders.json").read_text(encoding="utf-8")))
         file = HERE / "results" / "practice_sap.json"
-    sap = PracticeSap(orders, file)
+    sap = PracticeSap(orders, file, "sandbox" if options.sap else "demo")
     try:
         server = make_server(sap, fail=options.fail)
     except OSError:

@@ -42,6 +42,10 @@ class Refused(Exception):
     """SAP said no, so nothing was posted."""
 
 
+class NotSent(Refused):
+    """SAP couldn't be reached beforehand, so it's safe to try again."""
+
+
 class Unknown(Exception):
     """No clear answer: it may or may not have been posted."""
 
@@ -145,7 +149,9 @@ def add_posted(order_number, order, posted, data):
             data["posted_invoices"].append({
                 "supplier_tax_ids": order["supplier_tax_ids"],
                 "invoice_number": old["SupplierInvoiceIDByInvcgParty"],
-                "document": f"practice SAP document {old['SupplierInvoice']}/{old['FiscalYear']}"})
+                # desk.py also passes postings that still wait for approval
+                "document": old.get("Where") or
+                f"practice SAP document {old['SupplierInvoice']}/{old['FiscalYear']}"})
         mine = [line for line in old[LINES]["results"] if line["PurchaseOrder"] == order_number]
         for line in mine:
             item = order["items"][line["PurchaseOrderItem"]]
@@ -210,6 +216,13 @@ class Poster:
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
             raise Unknown(f"the practice SAP can't be read ({type(error).__name__})") from None
 
+    def orders_from(self):
+        """Which orders the practice SAP uses: "demo" or "sandbox"."""
+        try:
+            return self.request("")[1]["d"]["PracticeOrders"]
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
+            raise Unknown(f"the practice SAP can't be read ({type(error).__name__})") from None
+
     def find(self, posting):
         """The document number, if this supplier's invoice is already in SAP."""
         for old in self.posted():
@@ -244,7 +257,7 @@ class Poster:
             existing = self.find(posting)  # it may have been posted while we waited for a yes
             token = self.request("", {"x-csrf-token": "Fetch"})[0]["x-csrf-token"]
         except (Unknown, OSError, http.client.HTTPException, ValueError):
-            raise Refused("it wasn't sent, because the practice SAP isn't answering") from None
+            raise NotSent("it wasn't sent, because the practice SAP isn't answering") from None
         if existing:
             raise Refused(f"it's already in SAP as {existing}")
 
@@ -280,8 +293,9 @@ class Poster:
 
 
 def approve_and_post(proposals, poster, ask=input):
-    """Show each proposal, ask, and send the approved ones. Returns how many were posted."""
-    count = 0
+    """Show each proposal, ask, and send the approved ones. Returns a result for each:
+    posted, rejected (by you), refused (by SAP), not sent, or unknown."""
+    results = []
     for posting, order in proposals:
         print("\n" + describe(posting, order))
         if poster.unanswered(posting):
@@ -290,14 +304,17 @@ def approve_and_post(proposals, poster, ask=input):
         if not approved(ask):
             poster.write_log("rejected", posting)
             print("  NOT POSTED: you didn't approve it")
+            results.append("rejected")
             continue
         try:
             document = poster.post(posting)
         except Refused as error:
             print(f"  NOT POSTED: {error}")
+            results.append("not sent" if isinstance(error, NotSent) else "refused")
         except Unknown as error:
             print(f"  UNCLEAR: {error}. It won't be sent again by itself: look in SAP first")
+            results.append("unknown")
         else:
-            count += 1
+            results.append("posted")
             print(f"  POSTED as document {document}")
-    return count
+    return results

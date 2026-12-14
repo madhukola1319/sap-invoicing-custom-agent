@@ -21,6 +21,7 @@ import os
 import sys
 from decimal import InvalidOperation
 from pathlib import Path
+from types import SimpleNamespace
 
 import anthropic
 from dotenv import load_dotenv
@@ -52,6 +53,79 @@ def load_from_sap(sap, invoice, data, practice=()):
     data["purchase_orders"][number] = order
 
 
+def start_data(sap, practice):
+    """What invoices are checked against. With SAP, orders are added when needed."""
+    if sap:
+        return {"purchase_orders": {}, "posted_invoices": [], "suppliers_loaded": set()}
+    data = json.loads((HERE / "purchase_orders.json").read_text(encoding="utf-8"))
+    for number, order in data["purchase_orders"].items():
+        add_posted(number, order, practice, data)
+    return data
+
+
+def check_one(file, client, sap, data, practice):
+    """Read and check one PDF. The result has an error if that failed, problems if a
+    person must look at it, or else the posting to approve."""
+    result = SimpleNamespace(invoice=None, cost=0, error="", problems=[], posting=None, order=None)
+    try:
+        result.invoice, result.cost = read_invoice(file, client)
+    except anthropic.AuthenticationError:
+        raise
+    except (ReadError, OSError, anthropic.APIError) as error:
+        result.error = f"Couldn't read it: {error}"
+        return result
+    if sap:
+        try:
+            load_from_sap(sap, result.invoice, data, practice)
+        except SapError as error:
+            result.error = f"Couldn't check it: {error}"
+            return result
+    result.problems = check_invoice(result.invoice, data)
+    if not result.problems:
+        result.order = data["purchase_orders"][po_key(result.invoice)]
+        try:
+            result.posting = build_posting(result.invoice, result.order)
+        except PostingError as error:
+            result.problems = [f"It can't be posted automatically: {error}"]
+    return result
+
+
+def check_files(files, client, sap, data, practice):
+    """Check PDFs and print the results. Returns (proposals to approve, how many failed, cost)."""
+    proposals, failed, total_cost = [], 0, 0
+    for file in files:
+        print(f"\n{file.name}")
+        try:
+            result = check_one(file, client, sap, data, practice)
+        except anthropic.AuthenticationError:
+            sys.exit("The API key was refused. Check ANTHROPIC_API_KEY in .env.")
+        total_cost += result.cost
+        invoice = result.invoice
+        if invoice:
+            print(printable(f"  {invoice.supplier} | {invoice.invoice_number} | {invoice.invoice_date} | "
+                            f"PO {invoice.po_number or 'none'} | {invoice.gross_total} {invoice.currency}"))
+        if result.error:
+            print(printable(f"  {result.error}"))
+            failed += 1
+            continue
+        if result.problems:
+            print("  NEEDS REVIEW")
+            for problem in result.problems:
+                print(printable(f"   - {problem}"))
+        else:
+            proposals.append((result.posting, result.order))
+            reserve_receipts(result.posting, result.order)
+            reserve(invoice, data["purchase_orders"])
+            print("  READY FOR YOUR APPROVAL")
+        # Within one run, the same invoice sent twice is a duplicate too
+        data["posted_invoices"].append({
+            "supplier_tax_ids": [invoice.supplier_tax_id],
+            "invoice_number": invoice.invoice_number,
+            "document": f"earlier in this run: {file.name}",
+        })
+    return proposals, failed, total_cost
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # so Windows can print any supplier name
@@ -63,74 +137,27 @@ def main():
     if "--post" in sys.argv[1:]:
         poster = Poster()
         try:
-            practice = poster.posted()
+            practice, orders = poster.posted(), poster.orders_from()
         except Unknown:
             sys.exit("The practice SAP isn't running. Start it in another terminal: python practice_sap.py")
+        if orders != ("sandbox" if "--sap" in sys.argv[1:] else "demo"):
+            sys.exit("Use --sap for both programs or for neither, so that they use the same orders.")
     sap = None
     if "--sap" in sys.argv[1:]:
         key = os.environ.get("SAP_API_KEY", "").strip()
         if not key:
             sys.exit("Set SAP_API_KEY in .env first.")
         sap = SapClient(key)
-        data = {"purchase_orders": {}, "posted_invoices": [], "suppliers_loaded": set()}
-        folder = HERE / "sandbox_invoices"
-    else:
-        data = json.loads((HERE / "purchase_orders.json").read_text(encoding="utf-8"))
-        folder = HERE / "demo_invoices"
-        for number, order in data["purchase_orders"].items():
-            add_posted(number, order, practice, data)
+    data = start_data(sap, practice)
+    folder = HERE / ("sandbox_invoices" if sap else "demo_invoices")
     files = [Path(name) for name in names] or sorted(folder.glob("*.pdf"))
     if not files:
         sys.exit(f"There are no invoices in {folder.name}/. Make them first.")
     print(f"Checking against {'the SAP sandbox (read-only)' if sap else 'purchase_orders.json'}")
-    client = anthropic.Anthropic()
-    total_cost = 0
-    proposals = []
-
-    for file in files:
-        print(f"\n{file.name}")
-        try:
-            invoice, cost = read_invoice(file, client)
-        except anthropic.AuthenticationError:
-            sys.exit("The API key was refused. Check ANTHROPIC_API_KEY in .env.")
-        except (ReadError, OSError, anthropic.APIError) as error:
-            print(f"  COULDN'T READ IT: {error}")
-            continue
-        total_cost += cost
-        print(printable(f"  {invoice.supplier} | {invoice.invoice_number} | {invoice.invoice_date} | "
-                        f"PO {invoice.po_number or 'none'} | {invoice.gross_total} {invoice.currency}"))
-        if sap:
-            try:
-                load_from_sap(sap, invoice, data, practice)
-            except SapError as error:
-                print(f"  COULDN'T CHECK IT: {error}")
-                continue
-        problems = check_invoice(invoice, data)
-        if not problems:
-            order = data["purchase_orders"][po_key(invoice)]
-            try:
-                posting = build_posting(invoice, order)
-            except PostingError as error:
-                problems = [f"It can't be posted automatically: {error}"]
-        if problems:
-            print("  NEEDS REVIEW")
-            for problem in problems:
-                print(printable(f"   - {problem}"))
-        else:
-            proposals.append((posting, order))
-            reserve_receipts(posting, order)
-            reserve(invoice, data["purchase_orders"])
-            print("  READY FOR YOUR APPROVAL")
-        # Within one run, the same invoice sent twice is a duplicate too
-        data["posted_invoices"].append({
-            "supplier_tax_ids": [invoice.supplier_tax_id],
-            "invoice_number": invoice.invoice_number,
-            "document": f"earlier in this run: {file.name}",
-        })
-
+    proposals, _, total_cost = check_files(files, anthropic.Anthropic(), sap, data, practice)
     print(f"\n{len(proposals)} of {len(files)} ready for approval. Cost ${total_cost:.4f}")
     if poster:
-        count = approve_and_post(proposals, poster)
+        count = approve_and_post(proposals, poster).count("posted")
         print(f"\n{count} posted to the practice SAP on this PC.")
     else:
         print("Nothing was posted. Add --post to approve them and post to the practice SAP.")

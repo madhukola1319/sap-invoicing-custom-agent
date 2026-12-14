@@ -319,7 +319,8 @@ def check_posting():
     with practice() as (sap, poster):
         with contextlib.redirect_stdout(io.StringIO()):
             proposal = (posting(), DATA["purchase_orders"]["4500000101"])
-            assert approve_and_post([proposal], poster, lambda _: "no") == 0
+            assert approve_and_post([proposal], poster, lambda _: "no") == ["rejected"]
+            assert poster.orders_from() == "demo"
         assert sap.invoices == [] and events(poster) == ["rejected"]
         assert poster.post(posting()) == "5199000001/2026"
         assert "already in SAP" in refused(lambda: poster.post(posting()), Refused)
